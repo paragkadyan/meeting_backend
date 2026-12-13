@@ -55,4 +55,21 @@ export const imageUploadMiddleware = {
       });
     };
   },
+  array: (fieldName: string, maxCount = 10) => {
+    return (req: Request, res: Response, next: NextFunction) => {
+      upload.array(fieldName, maxCount)(req, res, (err: any) => {
+        if (err instanceof multer.MulterError) {
+          if (err.code === "LIMIT_FILE_SIZE") {
+            return next(new apiError(400, `Image size exceeds maximum allowed size of ${formatBytes(MAX_IMAGE_BYTES)}`));
+          }
+          if (err.code === "LIMIT_UNEXPECTED_FILE") {
+            return next(new apiError(400, `Unexpected file field: ${err.field}`));
+          }
+          return next(new apiError(400, `Upload error: ${err.message}`));
+        }
+        if (err) return next(err);
+        next();
+      });
+    };
+  },
 };

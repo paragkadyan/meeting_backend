@@ -26,6 +26,29 @@ Production-ready media service for upload, private storage, metadata persistence
 - `GET /file/:id` - authorized file access (HTTP 302 redirect)
 - `POST /files/batch` - authorized batch URL resolution
 
+### Blogs and FAQs
+
+Public content endpoints:
+
+- `GET /api/blogs?category=Productivity&tag=RemoteWork` - list blogs, optionally filtered by category and/or tag
+- `GET /api/blogs/:id` - fetch one blog by ID
+- `GET /api/faqs` - list active FAQs
+
+Admin endpoints require the admin access token (cookie or bearer token):
+
+- `GET /api/admin/blogs` and `GET /api/admin/blogs/:id` - list or view blog posts (optional `category` and `tag` query filters)
+- `POST /api/admin/blogs` - create a blog
+- `PATCH /api/admin/blogs/:id` - edit a blog
+- `DELETE /api/admin/blogs/:id` - delete a blog and its uploaded images
+- `GET /api/admin/faqs` - list all FAQs, including inactive entries
+- `POST /api/admin/faqs` - add an FAQ
+- `PATCH /api/admin/faqs/:id` - edit an FAQ or change its `isActive` status
+- `DELETE /api/admin/faqs/:id` - delete an FAQ
+
+Blog create/edit accepts JSON or `multipart/form-data`. Fields are `title`, `description` (supports Markdown article content), `date` (ISO date/time), `category`, `tags` (JSON array or comma-separated string), and `images` (URL/key array in JSON, or uploaded image files in the multipart `images` field). Uploaded images are stored in the configured MinIO bucket. Blog list/detail responses provide image URLs; admin responses also provide the stored `images` keys for editing.
+
+FAQ create/edit accepts `question`, `answer`, and optional boolean `isActive` (defaults to `true`). Public FAQ results include active entries only.
+
 ## Project Structure
 
 ```txt

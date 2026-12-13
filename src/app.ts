@@ -11,6 +11,8 @@ import mediaRouter from "./media/routes/media.routes";
 import { logger } from "./logger/logger";
 import callRouter from "./routes/call.routes";
 import { livekitWebhookController } from "./controllers/livekitWebhook.controller";
+import blogRouter from "./routes/blog.routes";
+import faqRouter from "./routes/faq.routes";
 
 const publicAssetPath = path.join(process.cwd(), 'public', 'assets');
 
@@ -33,6 +35,8 @@ app.use((req, _res, next) => {
 
 app.use("/api/auth", authRouter)
 app.use("/api/admin", adminRouter)
+app.use("/api/blogs", blogRouter)
+app.use("/api/faqs", faqRouter)
 app.use("/api/user", userRouter)
 app.use("/api", mediaRouter);
 app.use("/api/calls", callRouter);
