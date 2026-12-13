@@ -4,14 +4,14 @@ import { rotateRefreshToken } from '../services/token.service';
 import { v4 as uuidv4 } from 'uuid';
 import { asyncHandler } from '../utils/asyncHandler';
 import { apiError } from '../utils/apiError';
-import { getBearerToken, isMobileClient, setSessionCookies } from '../utils/session';
+import { getBearerToken, setSessionCookies, usesTokenSession } from '../utils/session';
 
 
 export const authMiddleware = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
-  // Mobile clients authenticate with a Bearer access token only. On expiry
+  // Mobile and desktop clients authenticate with a Bearer access token only. On expiry
   // they get a 401 and call /auth/refresh themselves; there is no implicit
   // rotation here, which would invalidate the refresh token the app stores.
-  if (isMobileClient(req)) {
+  if (usesTokenSession(req)) {
     const bearer = getBearerToken(req);
     if (!bearer) throw new apiError(401, 'unauthorized');
     const payload = verifyAccessToken(bearer);

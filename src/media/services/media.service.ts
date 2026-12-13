@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { createMediaRecord, deleteMediaById, getMediaById, getMediaByIds, MediaRecord } from "../repositories/media.repository";
-import { resolveMediaFolder, validateUploadSize } from "../utils/fileType";
+import { extractExtension, resolveMediaFolder, resolveMimeType, validateUploadSize } from "../utils/fileType";
 import { deleteObject, uploadObject, getPresignedGetUrl } from "./storage.service";
 import { isUserInChat } from "../repositories/chat.repository";
 import { apiError } from "../../utils/apiError";
@@ -20,30 +20,31 @@ export async function uploadMedia(payload: UploadPayload): Promise<{ fileId: str
     throw new apiError(403, "You are not a participant of this conversation");
   }
 
+  const normalizedMimeType = resolveMimeType(payload.mimeType, payload.originalName);
+
   try {
-    validateUploadSize(payload.mimeType, payload.size);
+    validateUploadSize(normalizedMimeType, payload.size, payload.originalName);
   } catch (error) {
     const message = error instanceof Error ? error.message : "File exceeds upload size limit";
     throw new apiError(400, message);
   }
 
-  const folder = resolveMediaFolder(payload.mimeType);
+  const folder = resolveMediaFolder(normalizedMimeType, payload.originalName);
   const fileId = uuidv4();
   const originalFileName = payload.originalName.trim() || `${fileId}.bin`;
-  const extension = payload.originalName.includes(".")
-    ? payload.originalName.split(".").pop()
-    : "bin";
+  const rawExtension = extractExtension(originalFileName);
+  const extension = rawExtension.replace(/[^a-z0-9]/g, "") || "bin";
   const objectFileName = `${fileId}-${Date.now()}.${extension}`;
   const objectKey = `${folder}/${objectFileName}`;
 
-  await uploadObject(objectKey, payload.buffer, payload.mimeType);
+  await uploadObject(objectKey, payload.buffer, normalizedMimeType);
 
   const record: MediaRecord = {
     id: fileId,
     fileName: originalFileName,
     objectKey,
     fileType: folder,
-    mimeType: payload.mimeType,
+    mimeType: normalizedMimeType,
     size: payload.size,
     chatId: payload.chatId,
     senderId: payload.senderId,
@@ -69,7 +70,7 @@ export async function resolveSecureFileAccess(fileId: string, userId: string): P
     throw new apiError(403, "You are not allowed to access this file");
   }
 
-  return getPresignedGetUrl(media.objectKey, media.fileName);
+  return getPresignedGetUrl(media.objectKey, media.fileName, media.mimeType);
 }
 
 export async function resolveBatchFileAccess(fileIds: string[], userId: string) {
@@ -82,7 +83,7 @@ export async function resolveBatchFileAccess(fileIds: string[], userId: string) 
         return { fileId: media.id, error: "forbidden" };
       }
 
-      const url = await getPresignedGetUrl(media.objectKey, media.fileName);
+      const url = await getPresignedGetUrl(media.objectKey, media.fileName, media.mimeType);
       return {
         fileId: media.id,
         proxyUrl: `/file/${media.id}`,

@@ -3,11 +3,12 @@ import { COOKIE_SECURE } from '../config/env';
 import { getTokenMaxAge } from './jwt';
 
 /**
- * Two client types share the auth endpoints:
+ * Two session modes share the auth endpoints:
  *  - Web: tokens live in httpOnly cookies (unchanged behaviour).
- *  - Mobile (sends `X-Client-Platform: mobile`): native apps can't use the
- *    cookie jar reliably, so tokens travel in the response body and come back
- *    as `Authorization: Bearer` (access) or in the request body (refresh).
+ *  - Mobile / Desktop Electron (`X-Client-Platform: mobile` or `desktop`):
+ *    clients that cannot rely on httpOnly cookies receive tokens in the
+ *    response body and send `Authorization: Bearer` (access) or the refresh
+ *    token in the request body.
  */
 const readHeader = (req: Request, name: string): string | undefined => {
   const value = req.headers?.[name];
@@ -16,6 +17,12 @@ const readHeader = (req: Request, name: string): string | undefined => {
 
 export const isMobileClient = (req: Request): boolean =>
   readHeader(req, 'x-client-platform')?.trim().toLowerCase() === 'mobile';
+
+export const isDesktopClient = (req: Request): boolean =>
+  readHeader(req, 'x-client-platform')?.trim().toLowerCase() === 'desktop';
+
+export const usesTokenSession = (req: Request): boolean =>
+  isMobileClient(req) || isDesktopClient(req);
 
 export const getBearerToken = (req: Request): string | undefined => {
   const header = readHeader(req, 'authorization');
@@ -44,22 +51,22 @@ export function clearSessionCookies(res: Response) {
 /**
  * Hands a newly issued session to the client in the form it can use.
  * Returns extra fields to spread into the response `data`: the refresh token
- * for mobile clients, nothing for web (it's in the cookie instead).
+ * for token-session clients, nothing for web (it's in the cookie instead).
  */
 export function deliverSession(
   req: Request,
   res: Response,
   tokens: { accessToken: string; refreshToken: string },
 ): { refreshToken?: string } {
-  if (isMobileClient(req)) {
+  if (usesTokenSession(req)) {
     return { refreshToken: tokens.refreshToken };
   }
   setSessionCookies(res, tokens.accessToken, tokens.refreshToken);
   return {};
 }
 
-/** Refresh token from the body for mobile clients, from the cookie for web. */
+/** Refresh token from the body for token-session clients, from the cookie for web. */
 export function getRefreshTokenFromRequest(req: Request): string | undefined {
-  const token = isMobileClient(req) ? req.body?.refreshToken : req.cookies?.refreshToken;
+  const token = usesTokenSession(req) ? req.body?.refreshToken : req.cookies?.refreshToken;
   return typeof token === 'string' && token ? token : undefined;
 }

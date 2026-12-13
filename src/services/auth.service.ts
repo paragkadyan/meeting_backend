@@ -44,3 +44,11 @@ export async function getResetToken(userId: string) {
         throw new apiError(500,'Error retrieving reset token');
     }
 }
+
+export async function clearResetToken(userId: string) {
+    try {
+        await redis.del(`pwd-reset-token:${userId}`);
+    } catch (error) {
+        throw new apiError(500,'Error clearing reset token');
+    }
+}

@@ -6,27 +6,34 @@ import { registerRefreshToken, revokeRefreshToken, revokeAllOnCompromise, rotate
 import { COOKIE_DOMAIN, FRONTEND_ORIGIN } from '../config/env';
 import { prisma } from '../db/post';
 import { asyncHandler } from "../utils/asyncHandler";
-import { generateOTP, getOTP, genResetToken, getResetToken, clearOTP } from '../services/auth.service';
+import { generateOTP, getOTP, genResetToken, getResetToken, clearOTP, clearResetToken } from '../services/auth.service';
 import { sendTemplatedEmail } from '../services/email.service';
 import { clearSignupData, getSignupOTP, getTempSignupData, saveSignupOTP, saveTempSignupData } from '../services/tempUser.service';
 import { apiResponse } from '../utils/apiResponse';
 import { apiError } from '../utils/apiError';
 import { verifyGoogleToken } from '../utils/googleAuth';
 import { redis } from '../db/redis';
-import { clearSessionCookies, deliverSession, getRefreshTokenFromRequest, isMobileClient } from '../utils/session';
+import { clearSessionCookies, deliverSession, getRefreshTokenFromRequest, usesTokenSession } from '../utils/session';
 import { deleteProfilePicture, replaceProfilePicture } from '../services/minioAsset.service';
 
+const normalizeEmail = (value: unknown): string =>
+  typeof value === 'string' ? value.trim().toLowerCase() : '';
+
+const findUserByEmail = (email: string) =>
+  prisma.user.findFirst({
+    where: { email: { equals: email, mode: 'insensitive' } },
+  });
+
 export const signup = asyncHandler(async (req: Request, res: Response) => {
-  const { name, lname, email, password } = req.body;
+  const { name, lname, password } = req.body;
+  const email = normalizeEmail(req.body?.email);
 
 
   if (!email || !password || !name || !lname)
     throw new apiError(400, 'Name, email and password are required.');
 
 
-  const existingUser = await prisma.user.findUnique({
-    where: { email },
-  });
+  const existingUser = await findUserByEmail(email);
 
   if (existingUser) {
     throw new apiError(409, 'Email already in use.');
@@ -54,10 +61,10 @@ export const signup = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const resendSignupOTP = asyncHandler(async (req: Request, res: Response) => {
-  const { email } = req.body;
-  if (!email) throw new apiResponse(400, null, 'Email is required');
+  const email = normalizeEmail(req.body?.email);
+  if (!email) throw new apiError(400, 'Email is required');
   const tempData = await getTempSignupData(email);
-  if (!tempData) throw new apiResponse(400, null, 'No signup session found. Please signup again.');
+  if (!tempData) throw new apiError(400, 'No signup session found. Please signup again.');
   const otp = Math.floor(100000 + Math.random() * 900000).toString();
   await saveSignupOTP(email, otp);
   console.log("Resent Signup OTP:", otp);
@@ -75,7 +82,8 @@ export const resendSignupOTP = asyncHandler(async (req: Request, res: Response) 
 });
 
 export const verifySignupOTP = asyncHandler(async (req: Request, res: Response) => {
-  const { email, otp } = req.body;
+  const email = normalizeEmail(req.body?.email);
+  const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
 
   if (!email || !otp) {
     throw new apiError(400, 'Email and OTP are required');
@@ -91,6 +99,12 @@ export const verifySignupOTP = asyncHandler(async (req: Request, res: Response) 
 
   if (!tempData) {
     throw new apiError(400, 'Session expired. Signup again.');
+  }
+
+  const existingUser = await findUserByEmail(email);
+  if (existingUser) {
+    await clearSignupData(email);
+    throw new apiError(409, 'Email already in use.');
   }
 
   const newUser = await prisma.user.create({
@@ -127,15 +141,15 @@ export const verifySignupOTP = asyncHandler(async (req: Request, res: Response) 
   const response = new apiResponse(201, { user: { id: newUser.id, email: newUser.email, name: newUser.name, lname: newUser.lname }, accessToken, ...session }, 'Signup successful.');
   return res.status(201).json(response);
 
-});;
+});
 
 export const login = asyncHandler(async (req: Request, res: Response) => {
+  const email = normalizeEmail(req.body?.email);
+  const { password } = req.body ?? {};
 
-  const { email, password } = req.body;
+  if (!email || !password) throw new apiError(400, 'email and password required');
 
-  if (!email || !password) throw new apiResponse(400, null, 'email and password required');
-
-  const user = await prisma.user.findUnique({ where: { email } });
+  const user = await findUserByEmail(email);
   if (!user) throw new apiError(401, 'invalid credentials');
   if (!user.password || user.authProvider == 'GOOGLE') {
     throw new apiError(400, `Please login using ${user.authProvider}`);
@@ -157,11 +171,11 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const forgotPassword = asyncHandler(async (req: Request, res: Response) => {
-  const { email } = req.body;
+  const email = normalizeEmail(req.body?.email);
   if (!email) throw new apiError(400, 'Email is required');
 
 
-  const user = await prisma.user.findUnique({ where: { email } });
+  const user = await findUserByEmail(email);
   if (!user) {
     throw new apiError(400, 'If the email is registered, an OTP has been sent.');
   }
@@ -171,7 +185,7 @@ export const forgotPassword = asyncHandler(async (req: Request, res: Response) =
   await generateOTP(user.id, otp);
 
   await sendTemplatedEmail({
-    to: email,
+    to: user.email,
     subject: "Your Reset OTP Code",
     templateName: "otp.html",
     variables: {
@@ -188,13 +202,14 @@ export const forgotPassword = asyncHandler(async (req: Request, res: Response) =
 });
 
 export const verifyResetOtp = asyncHandler(async (req, res) => {
-  const { email, otp } = req.body;
+  const email = normalizeEmail(req.body?.email);
+  const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
 
   if (!email || !otp) {
     throw new apiError(400, 'Email and OTP are required');
   }
 
-  const user = await prisma.user.findUnique({ where: { email } });
+  const user = await findUserByEmail(email);
   if (!user) throw new apiError(400, 'Invalid request');
 
   const savedOtp = await getOTP(user.id);
@@ -212,13 +227,14 @@ export const verifyResetOtp = asyncHandler(async (req, res) => {
 });
 
 export const resetPassword = asyncHandler(async (req, res) => {
-  const { email, newPassword, resetToken } = req.body ?? {};
+  const email = normalizeEmail(req.body?.email);
+  const { newPassword, resetToken } = req.body ?? {};
 
   if (!email || !newPassword || !resetToken) {
     throw new apiError(400, 'Email, new password and reset token are required');
   }
 
-  const user = await prisma.user.findUnique({ where: { email } });
+  const user = await findUserByEmail(email);
   if (!user) throw new apiError(400, "Invalid request")
 
   const savedResetToken = await getResetToken(user.id);
@@ -230,10 +246,11 @@ export const resetPassword = asyncHandler(async (req, res) => {
   const passwordHash = await bcrypt.hash(newPassword, 10);
 
   await prisma.user.update({
-    where: { email },
+    where: { id: user.id },
     data: { password: passwordHash },
   });
 
+  await clearResetToken(user.id);
   await revokeAllOnCompromise(user.id);
 
   const response = new apiResponse(200, {}, 'Password reset successful.');
@@ -255,7 +272,7 @@ export const logout = asyncHandler(async (req: Request, res: Response) => {
     }
   }
 
-  if (!isMobileClient(req)) clearSessionCookies(res);
+  if (!usesTokenSession(req)) clearSessionCookies(res);
 
   const response = new apiResponse(200, {}, 'Logout successful.');
   return res.json(response);
@@ -304,19 +321,16 @@ export const changePassword = asyncHandler(async (req: Request, res: Response) =
   });
   await revokeAllOnCompromise(user.id);
 
-  // Every session was just revoked. The web client logs out after this (its
-  // existing flow); mobile clients get a fresh session so the device the
-  // change was made on stays signed in while all others are signed out.
-  let session: { accessToken?: string; refreshToken?: string } = {};
-  if (isMobileClient(req)) {
-    const jti = uuidv4();
-    const accessToken = signAccessToken({ userId: user.id });
-    const refreshToken = signRefreshToken({ userId: user.id, jti });
-    await registerRefreshToken(user.id, jti, refreshToken);
-    session = { accessToken, ...deliverSession(req, res, { accessToken, refreshToken }) };
-  }
+  // Every session was just revoked. Issue a fresh session for this caller
+  // (cookies on web, body tokens on mobile/desktop) so the device that made the
+  // change stays signed in while all other sessions are signed out.
+  const jti = uuidv4();
+  const accessToken = signAccessToken({ userId: user.id });
+  const refreshToken = signRefreshToken({ userId: user.id, jti });
+  await registerRefreshToken(user.id, jti, refreshToken);
+  const session = deliverSession(req, res, { accessToken, refreshToken });
 
-  const response = new apiResponse(200, { user: { id: user.id, email: user.email, name: user.name, profilePhoto: user.profileURL, phNumber: user.mobileNumber, dob: user.dob }, ...session }, 'Password changed successfully.');
+  const response = new apiResponse(200, { user: { id: user.id, email: user.email, name: user.name, lname: user.lname, profilePhoto: user.profileURL, authProvider: 'BOTH', phNumber: user.mobileNumber, dob: user.dob }, accessToken, ...session }, 'Password changed successfully.');
   return res.status(200).json(response);
 });
 
@@ -422,8 +436,9 @@ export const deleteAccount = asyncHandler(async (req: Request, res: Response) =>
   await deleteProfilePicture(user?.profileURL);
   await prisma.user.delete({ where: { id: userId } });
   await revokeAllOnCompromise(userId!);
-  res.clearCookie('accessToken', { path: '/' });
-  res.clearCookie('refreshToken', { path: '/' });
+  if (!usesTokenSession(req)) {
+    clearSessionCookies(res);
+  }
   const response = new apiResponse(200, {}, 'Account deleted successfully.');
   return res.json(response);
 });
@@ -459,15 +474,17 @@ export const loginWithGoogle = asyncHandler(async (req: Request, res: Response) 
   }
 
   const googleUser = await verifyGoogleToken(idToken);
+  if (googleUser.emailVerified === false) {
+    throw new apiError(401, "Google email is not verified");
+  }
 
-  let user = await prisma.user.findUnique({
-    where: { email: googleUser.email },
-  });
+  const normalizedEmail = normalizeEmail(googleUser.email);
+  let user = await findUserByEmail(normalizedEmail);
 
   if (!user) {
     user = await prisma.user.create({
       data: {
-        email: googleUser.email,
+        email: normalizedEmail,
         name: googleUser.name,
         googleId: googleUser.googleId,
         authProvider: "GOOGLE",
@@ -486,7 +503,7 @@ export const loginWithGoogle = asyncHandler(async (req: Request, res: Response) 
   await registerRefreshToken(user.id, jti, refreshToken);
 
   const session = deliverSession(req, res, { accessToken, refreshToken });
-  const response = new apiResponse(200, { user: { id: user.id, email: user.email, name: user.name, profilePhoto: user.profileURL, authProvider: user.authProvider, phNumber: user.mobileNumber, dob: user.dob }, accessToken, ...session }, 'Login with Google successful.');
+  const response = new apiResponse(200, { user: { id: user.id, email: user.email, name: user.name, lname: user.lname, profilePhoto: user.profileURL, authProvider: user.authProvider, phNumber: user.mobileNumber, dob: user.dob }, accessToken, ...session }, 'Login with Google successful.');
   return res.status(200).json(response);
 }
 );
@@ -683,7 +700,7 @@ export const refreshAccessToken = asyncHandler(
       // An actually expired or malformed JWT cannot recover. Preserve the
       // existing cookie-clearing behavior for this case only; a concurrent
       // rotation must not erase the replacement cookies set by another request.
-      if (!isMobileClient(req)) clearSessionCookies(res);
+      if (!usesTokenSession(req)) clearSessionCookies(res);
       throw new apiError(401, 'Refresh token expired or invalid');
     }
 

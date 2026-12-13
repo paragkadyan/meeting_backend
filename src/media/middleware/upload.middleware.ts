@@ -22,11 +22,16 @@ const upload = multer({
   },
   fileFilter: (
     _req: unknown,
-    file: { mimetype: string },
+    file: { mimetype: string; originalname?: string },
     cb: (error: Error | null, acceptFile?: boolean) => void
   ) => {
-    if (!validateMimeType(file.mimetype)) {
-      cb(new apiError(400, `File type "${file.mimetype}" is not supported`));
+    if (!validateMimeType(file.mimetype, file.originalname)) {
+      cb(
+        new apiError(
+          400,
+          `File "${file.originalname || file.mimetype}" is not allowed for security reasons`
+        )
+      );
       return;
     }
     cb(null, true);

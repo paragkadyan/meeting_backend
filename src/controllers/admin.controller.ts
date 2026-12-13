@@ -99,12 +99,13 @@ export const addUser = asyncHandler(async (req, res) => {
 });
 
 export const adminLogin = asyncHandler(async (req, res) => {
-    const { email, password } = req.body;
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+    const { password } = req.body ?? {};
     if (!email || !password) {
         return res.status(400).json(new apiError(400, "Email and password are required"));
     }
-    const admin = await prisma.admin.findUnique({
-        where: { email },
+    const admin = await prisma.admin.findFirst({
+        where: { email: { equals: email, mode: 'insensitive' } },
     });
     if (!admin) {
         return res.status(401).json(new apiError(401, "Invalid email or password"));

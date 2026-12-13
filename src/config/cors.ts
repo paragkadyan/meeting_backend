@@ -1,4 +1,4 @@
-import { CorsOptions } from 'cors';
+import { CorsOptions, CorsOptionsDelegate, CorsRequest } from 'cors';
 import { CORS_ORIGINS, FRONTEND_ORIGIN } from './env';
 
 /**
@@ -12,8 +12,10 @@ import { CORS_ORIGINS, FRONTEND_ORIGIN } from './env';
  * Native mobile apps don't send an Origin header and aren't subject to CORS,
  * so they need no entry here.
  *
- * Deliberately not supported: "*" (can't be combined with cookies) and "null"
- * (sent by sandboxed iframes on any site as well as by file:// pages).
+ * Electron desktop (`file://`) sends Origin `null` / `file://`. Those origins
+ * are allowed ONLY with `credentials: false` so browsers never attach or expose
+ * httpOnly cookies to sandboxed iframes (`Origin: null`), while Electron uses
+ * Bearer tokens and `X-Client-Platform: desktop`.
  */
 const normalize = (origin: string) => origin.trim().replace(/\/+$/, '');
 
@@ -28,16 +30,29 @@ export const allowedOrigins = new Set(
 export const isOriginAllowed = (origin: string | undefined): boolean =>
   !origin || allowedOrigins.has(normalize(origin));
 
-const originCheck = (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) =>
-  callback(null, isOriginAllowed(origin));
-
-export const corsOptions: CorsOptions = {
-  origin: originCheck,
-  credentials: true,
+/** Packaged Electron shells load from `file://`, sending `Origin: null` or `file://`. */
+export const isFileOrigin = (origin: string | undefined): boolean => {
+  if (!origin) return false;
+  const value = normalize(origin).toLowerCase();
+  return value === 'null' || value === 'file:' || value === 'file://';
 };
+
+const resolveCorsOptions: CorsOptionsDelegate<CorsRequest> = (req, callback) => {
+  const originHeader = req.headers.origin;
+  const origin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
+
+  if (isOriginAllowed(origin)) {
+    return callback(null, { origin: true, credentials: true });
+  }
+
+  if (isFileOrigin(origin)) {
+    return callback(null, { origin: true, credentials: false });
+  }
+
+  return callback(null, { origin: false, credentials: false });
+};
+
+export const corsOptions: CorsOptionsDelegate<CorsRequest> = resolveCorsOptions;
 
 /** Same policy for Socket.IO's HTTP handshake. */
-export const socketCorsOptions = {
-  origin: originCheck,
-  credentials: true,
-};
+export const socketCorsOptions: CorsOptions | CorsOptionsDelegate<CorsRequest> = resolveCorsOptions;
